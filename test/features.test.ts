@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isSpotlightToolEnabled, searchStencil, shapeTextByScores, shapeWithSpotlight } from "../extensions/omp-pass/features.ts";
+import { isSpotlightToolEnabled, parseSpotlightSwitch, searchStencil, shapeTextByScores, shapeWithSpotlight } from "../extensions/omp-pass/features.ts";
 
 const tempDirs: string[] = [];
 afterEach(async () => {
@@ -54,6 +54,14 @@ describe("Stencil web search", () => {
 });
 
 describe("Stencil Spotlight", () => {
+	it("parses explicit on/off and status commands", () => {
+		expect(parseSpotlightSwitch("on", false)).toEqual({ enabled: true, valid: true });
+		expect(parseSpotlightSwitch("off", true)).toEqual({ enabled: false, valid: true });
+		expect(parseSpotlightSwitch("status", true)).toEqual({ enabled: true, valid: true });
+		expect(parseSpotlightSwitch("", false)).toEqual({ enabled: false, valid: true });
+		expect(parseSpotlightSwitch("maybe", true)).toEqual({ enabled: true, valid: false });
+	});
+
 	it("filters tool names with OMP's comma-separated setting", () => {
 		expect(isSpotlightToolEnabled("bash", "read, bash")).toBe(true);
 		expect(isSpotlightToolEnabled("grep", "read, bash")).toBe(false);
@@ -71,7 +79,7 @@ describe("Stencil Spotlight", () => {
 		let requestBody: Record<string, unknown> = {};
 		const shaped = await shapeWithSpotlight({
 			apiKey: "sk-omp-test",
-				text,
+			text,
 			source: "bash {\"command\":\"npm test\"}",
 			state: { task: "Fix failing tests", intent: "npm test" },
 			sessionDir,

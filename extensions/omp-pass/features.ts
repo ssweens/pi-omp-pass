@@ -32,6 +32,17 @@ export function isSpotlightToolEnabled(toolName: string, configuredTools = proce
 	return names.length === 0 || names.includes("*") || names.includes(toolName);
 }
 
+export function parseSpotlightSwitch(
+	args: string,
+	current: boolean,
+): { enabled: boolean; valid: boolean } {
+	const value = args.trim().toLowerCase();
+	if (value === "on") return { enabled: true, valid: true };
+	if (value === "off") return { enabled: false, valid: true };
+	if (!value || value === "status") return { enabled: current, valid: true };
+	return { enabled: current, valid: false };
+}
+
 export function stencilEndpoint(
 	path: "/v1/search" | "/v1/spotlight",
 	envName: "STENCIL_SEARCH_URL" | "STENCIL_SPOTLIGHT_URL",

@@ -1,6 +1,6 @@
 {
   "name": "@ssweens/pi-omp-pass",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Omp Pass / Stencil Cloud models and tools for Pi",
   "keywords": [
     "pi-package",

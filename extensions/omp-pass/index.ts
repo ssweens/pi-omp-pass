@@ -24,7 +24,7 @@ import {
 import { createProvider } from "@earendil-works/pi-ai/models";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
-import { isSpotlightToolEnabled, searchStencil, shapeWithSpotlight } from "./features.ts";
+import { isSpotlightToolEnabled, parseSpotlightSwitch, searchStencil, shapeWithSpotlight } from "./features.ts";
 
 const PROVIDER_ID = "stencil";
 const DEFAULT_CLOUD_ROOT = "https://cloud.stencil.so";
@@ -431,6 +431,7 @@ const initialCloudRoot = cloudRootFromApiBase(
 const initialApiBase = `${initialCloudRoot}/v1`;
 
 export default function (pi: ExtensionAPI) {
+	let spotlightEnabled = false;
 	const systemOneProvider = builtinProviders().find((provider) => provider.id === "typesafe");
 	if (!systemOneProvider?.classify) throw new Error("Pi's TypeSafe classifier API is unavailable");
 
@@ -487,6 +488,28 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
+	pi.registerCommand("spotlight", {
+		description: "Turn Spotlight result shaping on or off",
+		getArgumentCompletions: (prefix) => {
+			const values = ["on", "off", "status"].filter((value) => value.startsWith(prefix.toLowerCase()));
+			return values.map((value) => ({ value, label: value }));
+		},
+		handler: async (args, ctx) => {
+			const result = parseSpotlightSwitch(args, spotlightEnabled);
+			if (!result.valid) {
+				ctx.ui.notify("Usage: /spotlight [on|off|status]", "warning");
+				return;
+			}
+			spotlightEnabled = result.enabled;
+			const status = `Spotlight: ${spotlightEnabled ? "on" : "off"}`;
+			ctx.ui.setStatus("stencil-spotlight", status);
+			ctx.ui.notify(status, "info");
+		},
+	});
+	pi.on("session_start", (_event, ctx) => {
+		ctx.ui.setStatus("stencil-spotlight", `Spotlight: ${spotlightEnabled ? "on" : "off"}`);
+	});
+
 	pi.registerTool({
 		name: "stencil_web_search",
 		label: "Stencil Web Search",
@@ -540,7 +563,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
-		if (!/^(?:1|true|yes|on)$/i.test(process.env.PI_SPOTLIGHT_EXPERIMENT || "") || event.isError) return;
+		if (!spotlightEnabled || event.isError) return;
 		if (!isSpotlightToolEnabled(event.toolName)) return;
 		if (event.structuredContent !== undefined || event.content.some((block) => block.type !== "text")) return;
 		const text = event.content.map((block) => block.type === "text" ? block.text : "").join("\n");

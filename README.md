@@ -37,7 +37,7 @@ Two tools use the same Omp Pass credential:
 - `stencil_web_search(query, limit?, recency?)` calls Stencil's Parallel-backed `POST /v1/search` route.
 - `stencil_decide(state, questions)` asks Jev for typed `bool`, `choice`, or `score` answers with confidence/probability data.
 
-Spotlight is opt-in, matching OMP's default. Set `PI_SPOTLIGHT_EXPERIMENT=1` to rank long text-only tool results through `POST /v1/spotlight`. `PI_SPOTLIGHT_TOOLS` optionally restricts shaping to a comma-separated list of tool names; unset or `*` means all tools. The original result is saved under the active Pi session's `spotlight/` artifacts directory and its path is appended to the shaped result. Errors or unsupported results are left unchanged; Spotlight is skipped when session storage is disabled.
+Spotlight starts off. Use `/spotlight on`, `/spotlight off`, and `/spotlight status` to switch it live; the setting lasts until Pi exits. Spotlight ranks long text-only tool results through `POST /v1/spotlight`. `PI_SPOTLIGHT_TOOLS` optionally restricts shaping to a comma-separated list of tool names; unset or `*` means all tools. The original result is saved under the active Pi session's `spotlight/` artifacts directory and its path is appended to the shaped result. Errors or unsupported results are left unchanged; Spotlight is skipped when session storage is disabled.
 
 `STENCIL_SEARCH_URL` and `STENCIL_SPOTLIGHT_URL` override the respective routes. `STENCIL_SPOTLIGHT_MODEL` overrides the default `whiskers-latest` model. `STENCIL_CLOUD_URL` changes the deployment origin for all default routes.
 
