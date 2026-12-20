@@ -7,7 +7,9 @@
 import type {
 	Api,
 	ClassifierApi,
+	ClassifierContext,
 	ClassifierModel,
+	ClassifierQuestion,
 	Model,
 	ModelCost,
 	ModelInputModality,
@@ -21,11 +23,51 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { createProvider } from "@earendil-works/pi-ai/models";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type, type Static } from "typebox";
+import { isSpotlightToolEnabled, searchStencil, shapeWithSpotlight } from "./features.ts";
 
 const PROVIDER_ID = "stencil";
 const DEFAULT_CLOUD_ROOT = "https://cloud.stencil.so";
 const CHAT_APIS = ["openai-completions", "openai-responses", "anthropic-messages"] as const;
 type ChatApi = (typeof CHAT_APIS)[number];
+
+const searchToolSchema = Type.Object({
+	query: Type.String({ minLength: 1, description: "Web search query." }),
+	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "Maximum number of results (default 10)." })),
+	recency: Type.Optional(Type.Union([
+		Type.Literal("day"),
+		Type.Literal("week"),
+		Type.Literal("month"),
+		Type.Literal("year"),
+	])),
+});
+type SearchToolParams = Static<typeof searchToolSchema>;
+
+const decisionQuestionSchema = Type.Union([
+	Type.Object({
+		id: Type.String({ minLength: 1 }),
+		type: Type.Literal("bool"),
+		instructions: Type.String({ minLength: 1 }),
+		criteria: Type.Object({ true: Type.String(), false: Type.String() }),
+	}),
+	Type.Object({
+		id: Type.String({ minLength: 1 }),
+		type: Type.Literal("choice"),
+		instructions: Type.String({ minLength: 1 }),
+		criteria: Type.Record(Type.String(), Type.String()),
+	}),
+	Type.Object({
+		id: Type.String({ minLength: 1 }),
+		type: Type.Literal("score"),
+		instructions: Type.String({ minLength: 1 }),
+		criteria: Type.Array(Type.String(), { minItems: 2 }),
+	}),
+]);
+const decisionToolSchema = Type.Object({
+	state: Type.Union([Type.String(), Type.Record(Type.String(), Type.Unknown())]),
+	questions: Type.Array(decisionQuestionSchema, { minItems: 1, maxItems: 32 }),
+});
+type DecisionToolParams = Static<typeof decisionToolSchema>;
 
 type ChatSeed = {
 	id: string;
@@ -332,18 +374,13 @@ function chatModel(rawValue: unknown, cloudRoot: string): Model<Api> | undefined
 
 function modelsFromResponse(payload: unknown, cloudRoot: string): Model<Api>[] {
 	const root = record(payload);
-	const candidate = Array.isArray(payload)
+	const nestedData = record(root?.data);
+	const candidate: unknown[] | undefined = Array.isArray(payload)
 		? payload
-		: Array.isArray(root?.data)
-			? root.data
-			: Array.isArray(root?.models)
-				? root.models
-				: Array.isArray(record(root?.data)?.models)
-					? record(root?.data)?.models
-					: undefined;
+		: [root?.data, root?.models, nestedData?.models].find((value): value is unknown[] => Array.isArray(value));
 	if (!candidate) throw new Error("Stencil Cloud returned an unrecognized model catalog");
 	const models = candidate
-		.map((item) => chatModel(item, cloudRoot))
+		.map((item: unknown) => chatModel(item, cloudRoot))
 		.filter((model): model is Model<Api> => model !== undefined);
 	if (models.length === 0) throw new Error("Stencil Cloud returned no usable chat models");
 	return [...new Map(models.map((model) => [model.id, model])).values()];
@@ -449,4 +486,111 @@ export default function (pi: ExtensionAPI) {
 			},
 		}),
 	);
+
+	pi.registerTool({
+		name: "stencil_web_search",
+		label: "Stencil Web Search",
+		description: "Search the web through Omp Pass's Parallel-backed Stencil search service.",
+		promptSnippet: "stencil_web_search(query, limit?, recency?) — search the web using Omp Pass.",
+		parameters: searchToolSchema,
+		async execute(_toolCallId, params: SearchToolParams, signal, _onUpdate, ctx) {
+			const apiKey = (await ctx.modelRegistry.getApiKeyForProvider(PROVIDER_ID)) || process.env.STENCIL_API_KEY;
+			if (!apiKey) throw new Error("Log in with /login stencil or set STENCIL_API_KEY");
+			const result = await searchStencil({
+				apiKey,
+				...params,
+				sessionId: ctx.sessionManager.getSessionId(),
+				signal,
+			});
+			return { content: [{ type: "text", text: result.text }], details: result.details };
+		},
+	});
+
+	pi.registerTool({
+		name: "stencil_decide",
+		label: "Jev Decision",
+		description: "Ask Omp Pass Jev for typed boolean, choice, or score judgments with probabilities.",
+		promptSnippet: "stencil_decide(state, questions) — use Jev for bounded typed judgments, not prose generation.",
+		parameters: decisionToolSchema,
+		async execute(_toolCallId, params: DecisionToolParams, signal, _onUpdate, ctx) {
+			const model = ctx.modelRegistry.findOfType("classifier", PROVIDER_ID, "jev-latest");
+			if (!model) throw new Error("Jev is not registered; reload the Omp Pass extension");
+			const questions: Record<string, ClassifierQuestion> = {};
+			for (const question of params.questions) {
+				if (questions[question.id]) throw new Error(`Duplicate Jev question id: ${question.id}`);
+				if (question.type === "choice" && Object.keys(question.criteria).length < 2) {
+					throw new Error(`Choice question ${question.id} needs at least two criteria`);
+				}
+				questions[question.id] = {
+					type: question.type,
+					instructions: question.instructions,
+					criteria: question.criteria,
+				} as ClassifierQuestion;
+			}
+			const state = typeof params.state === "string" ? { text: params.state } : params.state;
+			const context: ClassifierContext = { state: state as ClassifierContext["state"], questions };
+			const result = await ctx.modelRegistry.classify(model, context, { signal });
+			if (result.stopReason !== "stop") throw new Error(result.errorMessage || `Jev stopped: ${result.stopReason}`);
+			return {
+				content: [{ type: "text", text: JSON.stringify({ model: result.model, answers: result.answers }, null, 2) }],
+				details: result,
+				usage: result.usage,
+			};
+		},
+	});
+
+	pi.on("tool_result", async (event, ctx) => {
+		if (!/^(?:1|true|yes|on)$/i.test(process.env.PI_SPOTLIGHT_EXPERIMENT || "") || event.isError) return;
+		if (!isSpotlightToolEnabled(event.toolName)) return;
+		if (event.structuredContent !== undefined || event.content.some((block) => block.type !== "text")) return;
+		const text = event.content.map((block) => block.type === "text" ? block.text : "").join("\n");
+		if (text.length <= 3_900) return;
+		const apiKey = (await ctx.modelRegistry.getApiKeyForProvider(PROVIDER_ID)) || process.env.STENCIL_API_KEY;
+		if (!apiKey) return;
+		try {
+			const state = spotlightState(ctx.sessionManager.getBranch());
+			const source = `${event.toolName} ${JSON.stringify(event.input)}`.slice(0, 2_000);
+			const shaped = await shapeWithSpotlight({
+				apiKey,
+				text,
+				source,
+				state,
+				sessionDir: ctx.sessionManager.getSessionDir(),
+				sessionFile: ctx.sessionManager.getSessionFile(),
+				sessionId: ctx.sessionManager.getSessionId(),
+				signal: ctx.signal,
+			});
+			if (shaped) return { content: [{ type: "text", text: shaped.text }] };
+		} catch {
+			// Spotlight is an optional ranker; a failed request must not fail the original tool call.
+		}
+	});
+}
+
+function spotlightState(entries: readonly { type: string; message?: unknown }[]) {
+	let task = "";
+	let said = "";
+	let intent = "";
+	for (const entry of entries) {
+		if (entry.type !== "message") continue;
+		const message = record(entry.message);
+		if (!message) continue;
+		const rawContent = message.content;
+		const content = typeof rawContent === "string"
+			? rawContent
+			: Array.isArray(rawContent)
+				? rawContent
+					.filter((part) => record(part)?.type === "text" && typeof record(part)?.text === "string")
+					.map((part) => String(record(part)?.text))
+					.join("\n")
+				: "";
+		if (!content.trim()) continue;
+		if (message.role === "user") {
+			if (!task) task = content;
+			intent = content;
+		} else if (message.role === "assistant") {
+			said = content;
+		}
+	}
+	return { task: task.slice(0, 2_000), said: said.slice(-2_000), intent: intent.slice(0, 2_000) };
 }
