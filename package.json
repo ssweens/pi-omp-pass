@@ -1,0 +1,29 @@
+{
+  "name": "@ssweens/pi-omp-pass",
+  "version": "0.1.0",
+  "description": "Omp Pass / Stencil Cloud model provider for Pi",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "omp-pass",
+    "stencil",
+    "model-provider"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "ssweens",
+  "files": [
+    "extensions/",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "extensions"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": ">=0.99.1 <0.100.0",
+    "@earendil-works/pi-coding-agent": ">=0.99.1 <0.100.0"
+  }
+}
